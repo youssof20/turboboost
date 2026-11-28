@@ -48,7 +48,7 @@ export interface Settings {
 }
 
 const DEFAULT_SETTINGS: Settings = {
-  activeProfile: BASE_PROFILE.id,
+  activeProfile: 'twin-i6',
   master: 0.6,
   mode: 'full',
   headphone: false,

@@ -46,6 +46,10 @@ export interface Profile {
     wobble: number;
     fmIndex: number;
     pitchInertiaHz: number;
+    /** broadband compressor air under the whistle (real recordings: the line sits ~18-20 dB above it) */
+    air: number;
+    /** pitch ratio of the second turbo in a parallel twin (1.0 = locked; ~1.01 gives the twin beat) */
+    twinDetune: number;
     /** second turbo (twin / sequential). null = single turbo */
     secondary: StageParams | null;
   };
@@ -65,7 +69,7 @@ export interface Profile {
     liftRate: number;
     antiLag: boolean;
     samples: string[];
-    flutter: { hzStart: number; hzEnd: number; pulses: number; bandLow: number; bandHigh: number };
+    flutter: { hzStart: number; hzEnd: number; pulses: number; bandLow: number; bandHigh: number; toneHz: number; tone: number };
   };
   gearWhine: { level: number; teeth: number };
   mix: {
@@ -114,13 +118,15 @@ export const BASE_PROFILE: Profile = {
     tauDown: 2.2,
     boostExponent: 2,
     wastegatePoint: 0.95,
-    whineHzMin: 650,
-    whineHzMax: 3600,
-    partials: [1, 0.5, 0.22, 0.1, 0.06],
-    subHarmonic: 0.3,
+    whineHzMin: 1200,
+    whineHzMax: 5200,
+    partials: [1, 0.13, 0.03, 0, 0],
+    subHarmonic: 0,
     wobble: 0.003,
-    fmIndex: 0.03,
+    fmIndex: 0.01,
     pitchInertiaHz: 2.2,
+    air: 0.6,
+    twinDetune: 1,
     secondary: null,
   },
   supercharger: { level: 0, pulleyRatio: 2.4, lobes: 3 },
@@ -144,7 +150,7 @@ export const BASE_PROFILE: Profile = {
     liftRate: -2.5,
     antiLag: false,
     samples: BOV_SAMPLES,
-    flutter: { hzStart: 14, hzEnd: 6, pulses: 10, bandLow: 300, bandHigh: 1000 },
+    flutter: { hzStart: 13, hzEnd: 10, pulses: 14, bandLow: 500, bandHigh: 2400, toneHz: 1200, tone: 0.5 },
   },
   gearWhine: { level: 0, teeth: 21 },
   mix: {
@@ -200,6 +206,35 @@ function make(over: DeepPartial<Profile> & { id: string; name: string; blurb: st
 
 export const BUILTIN_PROFILES: Profile[] = [
   make({
+    // modelled on the RB26 reference: one clean line sweeping ~3.4 -> 7.7 kHz, a slow singing coast-down,
+    // a faint 2x, lots of air underneath, two identical turbos a hair apart in speed
+    id: 'twin-i6',
+    name: 'Twin-turbo I6',
+    blurb: 'RB26-style: soaring clean whistle, long coast-down',
+    engine: { cylinders: 6, redline: 8000, idle: 900 },
+    turbo: {
+      rpmBoostStart: 3000,
+      rpmFullBoost: 5000,
+      maxBoost: 1.1,
+      tauUp: 0.8,
+      tauDown: 1.8,
+      whineHzMin: 2600,
+      whineHzMax: 7600,
+      partials: [1, 0.1, 0.02, 0, 0],
+      pitchInertiaHz: 1.8,
+      air: 0.75,
+      twinDetune: 1.012,
+      secondary: { rpmBoostStart: 3000, rpmFullBoost: 5000, tauUp: 0.85, tauDown: 1.9, whineHzMin: 2600, whineHzMax: 7600, weight: 0.5 },
+    },
+    lift: {
+      mode: 'both',
+      bovThreshold: 0.3,
+      flutter: { hzStart: 12, hzEnd: 10, pulses: 13, bandLow: 600, bandHigh: 3200, toneHz: 1250, tone: 0.4 },
+    },
+    whoosh: { tilt: 0.55, q: 0.7, amDepth: 0.12, centerMin: 600, centerMax: 3200 },
+    mix: { whine: 0.85, whoosh: 0.6, foundation: 0.5 },
+  }),
+  make({
     id: 'small-turbo',
     name: 'Small turbo',
     blurb: 'Quick spool, high whine, sharp pssh',
@@ -214,15 +249,14 @@ export const BUILTIN_PROFILES: Profile[] = [
       maxBoost: 1.6,
       tauUp: 1.5,
       tauDown: 3.2,
-      whineHzMin: 500,
-      whineHzMax: 2800,
-      partials: [1, 0.45, 0.25, 0.12, 0.08],
-      subHarmonic: 0.35,
+      whineHzMin: 900,
+      whineHzMax: 4200,
+      partials: [1, 0.15, 0.04, 0, 0],
     },
     lift: {
       mode: 'flutter',
       bovThreshold: 0.4,
-      flutter: { hzStart: 12, hzEnd: 5, pulses: 14, bandLow: 300, bandHigh: 900 },
+      flutter: { hzStart: 11, hzEnd: 8.5, pulses: 16, bandLow: 400, bandHigh: 1800, toneHz: 1050, tone: 0.6 },
     },
     whoosh: { tilt: 0.4, q: 0.8, amDepth: 0.2, centerMin: 350, centerMax: 2000 },
     mix: { whoosh: 0.7, foundation: 0.5 },
@@ -237,9 +271,8 @@ export const BUILTIN_PROFILES: Profile[] = [
       maxBoost: 1.1,
       tauUp: 0.7,
       tauDown: 1.9,
-      whineHzMin: 750,
-      whineHzMax: 3900,
-      partials: [1, 0.4, 0.18, 0.08, 0.05],
+      whineHzMin: 1300,
+      whineHzMax: 5600,
     },
     lift: { mode: 'both', bovThreshold: 0.3 },
   }),
@@ -253,15 +286,15 @@ export const BUILTIN_PROFILES: Profile[] = [
       maxBoost: 1.4,
       tauUp: 0.5,
       tauDown: 1.6,
-      whineHzMin: 1000,
-      whineHzMax: 4600,
+      whineHzMin: 1600,
+      whineHzMax: 6800,
       secondary: {
         rpmBoostStart: 3600,
         rpmFullBoost: 5200,
         tauUp: 1.3,
         tauDown: 2.8,
-        whineHzMin: 550,
-        whineHzMax: 2800,
+        whineHzMin: 1000,
+        whineHzMax: 4600,
         weight: 0.55,
       },
     },
@@ -277,15 +310,15 @@ export const BUILTIN_PROFILES: Profile[] = [
       maxBoost: 1.8,
       tauUp: 0.8,
       tauDown: 2.8,
-      whineHzMin: 700,
-      whineHzMax: 4200,
-      partials: [1, 0.55, 0.3, 0.14, 0.1],
+      whineHzMin: 1100,
+      whineHzMax: 5600,
+      partials: [1, 0.2, 0.05, 0, 0],
     },
     lift: {
       mode: 'both',
       antiLag: true,
       bovThreshold: 0.3,
-      flutter: { hzStart: 16, hzEnd: 7, pulses: 12, bandLow: 350, bandHigh: 1100 },
+      flutter: { hzStart: 15, hzEnd: 11, pulses: 14, bandLow: 500, bandHigh: 3000, toneHz: 1300, tone: 0.45 },
     },
     mix: { pops: 1.0, bov: 1.1, whine: 0.85 },
     setup: { pops: 'rally' },
@@ -304,7 +337,7 @@ export const BUILTIN_PROFILES: Profile[] = [
     id: 'subtle-oem',
     name: 'Subtle OEM',
     blurb: 'Quiet and factory-like, for daily use',
-    turbo: { maxBoost: 0.9, tauUp: 0.7, tauDown: 1.8, whineHzMin: 600, whineHzMax: 3000, subHarmonic: 0.2 },
+    turbo: { maxBoost: 0.9, tauUp: 0.7, tauDown: 1.8, whineHzMin: 1000, whineHzMax: 4200 },
     lift: { mode: 'recirc', bovThreshold: 0.4 },
     body: { interiorLowPassHz: 3000 },
     mix: { whine: 0.45, whoosh: 0.4, foundation: 0.3, bov: 0.5, master: 0.7 },
@@ -336,7 +369,7 @@ export const PARAM_SPECS: ParamSpec[] = [
   S('Spool', 'turbo.boostExponent', 'Boost curve exponent', 1, 4, 0.1),
   S('Spool', 'turbo.wastegatePoint', 'Wastegate point', 0.5, 1, 0.01),
   S('Whine', 'turbo.whineHzMin', 'Pitch min', 300, 4000, 50, 'Hz'),
-  S('Whine', 'turbo.whineHzMax', 'Pitch max', 1500, 12000, 50, 'Hz'),
+  S('Whine', 'turbo.whineHzMax', 'Pitch max', 1500, 14000, 50, 'Hz'),
   S('Whine', 'turbo.partials.0', 'Partial 1x', 0, 1, 0.01),
   S('Whine', 'turbo.partials.1', 'Partial 2x', 0, 1, 0.01),
   S('Whine', 'turbo.partials.2', 'Partial 3x', 0, 1, 0.01),
@@ -346,6 +379,8 @@ export const PARAM_SPECS: ParamSpec[] = [
   S('Whine', 'turbo.wobble', 'Pitch wobble', 0, 0.02, 0.0005),
   S('Whine', 'turbo.fmIndex', 'FM amount', 0, 0.3, 0.005),
   S('Whine', 'turbo.pitchInertiaHz', 'Pitch inertia', 0.5, 12, 0.1, 'Hz'),
+  S('Whine', 'turbo.air', 'Air under the whistle', 0, 1.5, 0.01),
+  S('Whine', 'turbo.twinDetune', 'Twin detune (parallel)', 0.97, 1.05, 0.001),
   S('Whoosh', 'whoosh.tilt', 'Brightness tilt', 0, 1, 0.01),
   S('Whoosh', 'whoosh.q', 'Bandwidth Q', 0.3, 4, 0.05),
   S('Whoosh', 'whoosh.amDepth', 'Firing AM depth', 0, 0.6, 0.01),
@@ -367,7 +402,9 @@ export const PARAM_SPECS: ParamSpec[] = [
   S('Flutter', 'lift.flutter.hzEnd', 'Pulse rate end', 2, 20, 0.5, 'Hz'),
   S('Flutter', 'lift.flutter.pulses', 'Pulse count', 3, 40, 1),
   S('Flutter', 'lift.flutter.bandLow', 'Band low', 150, 1500, 10, 'Hz'),
-  S('Flutter', 'lift.flutter.bandHigh', 'Band high', 600, 4000, 10, 'Hz'),
+  S('Flutter', 'lift.flutter.bandHigh', 'Band high', 600, 6000, 10, 'Hz'),
+  S('Flutter', 'lift.flutter.toneHz', 'Surge tone', 400, 3000, 10, 'Hz'),
+  S('Flutter', 'lift.flutter.tone', 'Surge tone level', 0, 1, 0.01),
   S('Lift', 'lift.bovThreshold', 'Boost needed to fire', 0.05, 1.5, 0.01, 'bar'),
   S('Lift', 'lift.liftRate', 'Lift rate', -8, -0.5, 0.1, '/s'),
   S('Mix', 'mix.whine', 'Whine level', 0, 1.5, 0.01),

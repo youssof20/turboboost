@@ -10,7 +10,7 @@ import { BUILTIN_PROFILES } from '../model/profiles.ts';
 
 export function buildLab(app: App): View {
   const body = h('div', { class: 'page-inner' });
-  const shell = pageShell(app, 'Lab', 'lab', body);
+  const shell = pageShell(app, 'Tuning lab', 'lab', body);
 
   const readout = h('div', { class: 'ro' });
   const spectrum = h('canvas', { class: 'spectrum' });

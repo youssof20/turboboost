@@ -191,3 +191,9 @@ input[type='text'], textarea { width: 100%; min-height: 48px; padding: 0 12px; b
   .pagebar .tabs button { flex: 1; padding: 0 8px; }
   .seg button { font-size: 18px; padding: 0 4px; }
 }
+
+/* settings: advanced section */
+details.advanced { margin-top: 18px; }
+details.advanced > summary { color: var(--dim); }
+.page-inner > .field { padding: 8px 0 4px; }
+.sheet-links .btn:first-child { grid-column: 1 / -1; }

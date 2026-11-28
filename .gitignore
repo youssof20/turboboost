@@ -7,3 +7,5 @@ out/*.wav
 dev-dist
 
 TurboBoost*Research*Build*Plan.md
+reference-real/
+out/refs/

@@ -23,33 +23,51 @@ export const DSP = {
   duckHoldS: 0.3,
   duckReleaseS: 0.15,
   headphoneLowPassHz: 9000,
-  bayLowPassHz: 9000,
+  bayLowPassHz: 15000,
+  /** cabin = a high shelf, not a wall: real in-car clips keep 15-20% of their energy at 4-10 kHz */
+  cabinAirPass: 0.32,
   cabinShotHz: 2600,
   cabinBoomHz: 170,
   cabinBoom: 0.22,
   roarNorm: 0.3,
   sportScale: 0.5,
   speedDuckMaxKmh: 120,
-  whineNorm: 0.32,
+  whineNorm: 0.2,
   whooshNorm: 0.85,
   foundationNorm: 0.22,
   twinBoost: 1.5,
   /** real compressor whistle is aerodynamic tonal noise, not a pure sine: share of the whine that is a narrow noise band */
-  whineAir: 0.6,
+  whineAir: 0.3,
   /** bandwidth of that noise band as a fraction of pitch (Q = 1 / this) */
-  whineAirBw: 0.06,
+  whineAirBw: 0.02,
   /** random phase drift of the tone, radians-ish; kills the "synth beep" */
   whinePhaseNoise: 0.18,
   whinePhaseNoiseHz: 35,
   /** upper partials and the octave-down sub read as organ / game; keep them as colour only */
-  upperPartialScale: 0.45,
-  subScale: 0.35,
+  /** whistle keeps singing on the coast-down: level share that does not depend on the pedal */
+  whineCoast: 0.6,
+  /** broadband compressor air: white noise, high-passed, low-pass opening with shaft speed */
+  airNorm: 0.9,
+  airHpHz: 450,
+  airLpMinHz: 2500,
+  airLpMaxHz: 9000,
+  // flutter (compressor surge), from 11 real clips: 9-14 Hz pulses, +-20% spacing jitter, rounded pulses
+  // (peak ~15 ms, -10 dB ~40 ms later) chopping a continuous bed by 10-15 dB, train level falling ~15 dB
+  flutPeakS: 0.015,
+  flutJitter: 0.4,
+  flutFloor: 0.2,
+  flutDropDb: 15,
+  flutTailS: 0.15,
+  flutLowHz: 170,
+  flutHiHz: 3500,
+  flutChop: 0.35,
+  flutToneBw: 0.05,
   /** foundation is now intake rumble (filtered noise at firing rate), not a saw */
   rumbleHzMin: 70,
   rumbleHzMax: 170,
   /** shaft-order sidebands: the blade passing frequency is modulated once per wheel turn (blade count ~6-11) */
   shaftOrderDiv: 7,
-  shaftOrderDepth: 0.22,
+  shaftOrderDepth: 0.05,
   /** turbulence: log-normal amplitude grains on air noise, 3-8 ms. Real airflow is crackly, not Gaussian */
   grainHz: 180,
   grainDepth: 1.6,
@@ -305,19 +323,27 @@ export class TurboDSP {
   private gwGain = 0;
   // flutter
   private flutActive = false;
-  private flutLeft = 0;
-  private flutTotal = 0;
+  private flutT = 0;
+  private flutDur = 0;
   private flutTimer = 0;
-  private flutEnv = 0;
-  private flutAmp = 0;
-  private flutBoostN = 0;
-  private flutBp = new Svf();
   private flutStrength = 0;
-  private pitchDip = 0;
+  private flutBoostN = 0;
+  private flutAgeA = 9;
+  private flutAgeB = 9;
+  private flutAmpA = 0;
+  private flutAmpB = 0;
+  private flutPulse = 0;
+  private flutTrain = 0;
+  private flutToneR = 1;
+  private flutTonePh = 0;
+  private flutBp = new Svf();
   private flutLo = new Svf();
-  private flutPhase = 0;
-  private flutDecayC = 0.9990;
-  private flutCenter = 1;
+  private flutHi = new Svf();
+  private flutTone = new Svf();
+  private pitchDip = 0;
+  private air1 = new Svf();
+  private air2 = new Svf();
+  private airGain = 0;
   // one-shots
   private bov: BovVoice[] = [0, 1, 2].map(() => ({ active: false, t: 0, tau: 0.1, gain: 0, muffled: false, hp: new Svf(), bp: new Svf() }));
   private shots: ShotVoice[] = [];
@@ -481,9 +507,10 @@ export class TurboDSP {
       case 'flutter': {
         const f = p.lift.flutter;
         this.flutActive = true;
-        this.flutTotal = Math.max(3, Math.round(f.pulses * (0.7 + 0.5 * clamp(boostN, 0, 1.2))));
-        this.flutLeft = this.flutTotal;
+        this.flutT = 0;
         this.flutTimer = 0;
+        // train length: pulse count at the mean rate, longer with more stored boost
+        this.flutDur = (f.pulses / ((f.hzStart + f.hzEnd) / 2)) * (0.75 + 0.4 * clamp(boostN, 0, 1.2));
         this.flutStrength = e.strength * p.mix.flutter * (sport ? 0.6 : 1);
         this.flutBoostN = clamp(boostN, 0, 1);
         this.duckTimer = DSP.duckHoldS * 2;
@@ -639,14 +666,14 @@ export class TurboDSP {
       }
       sv.wobble += (sv.wobbleTarget - sv.wobble) * (1 - Math.exp(-dt / 0.05));
 
-      const level = Math.pow(Math.max(0, shaft), 1.5) * (0.3 + 0.7 * pedal) * chirp * whineBase * stg[si]!.weight * twin;
-      const f = this.stageFreq(st.whineHzMin, st.whineHzMax, sv.pos) * (1 + t.wobble * sv.wobble) * (1 - 0.12 * this.pitchDip);
+      const level = Math.pow(Math.max(0, shaft), 1.5) * (DSP.whineCoast + (1 - DSP.whineCoast) * pedal) * chirp * whineBase * stg[si]!.weight * twin;
+      const f = this.stageFreq(st.whineHzMin, st.whineHzMax, sv.pos) * (si === 1 ? t.twinDetune : 1) * (1 + t.wobble * sv.wobble) * (1 - 0.12 * this.pitchDip);
       sv.targets[0] = t.partials[0]! * level * this.partialFade(f, 1, nyq);
       sv.targets[1] = t.partials[1]! * (0.4 + 0.6 * pedal) * level * this.partialFade(f, 2, nyq);
-      sv.targets[2] = DSP.upperPartialScale * t.partials[2]! * pedal * level * this.partialFade(f, 3, nyq);
-      sv.targets[3] = DSP.upperPartialScale * t.partials[3]! * pedal * level * this.partialFade(f, 4, nyq);
-      sv.targets[4] = DSP.upperPartialScale * t.partials[4]! * clamp(boostN, 0, 1) * level * this.partialFade(f, 5, nyq);
-      sv.targets[5] = DSP.subScale * t.subHarmonic * clamp(boostN, 0, 1) * level;
+      sv.targets[2] = t.partials[2]! * pedal * level * this.partialFade(f, 3, nyq);
+      sv.targets[3] = t.partials[3]! * pedal * level * this.partialFade(f, 4, nyq);
+      sv.targets[4] = t.partials[4]! * clamp(boostN, 0, 1) * level * this.partialFade(f, 5, nyq);
+      sv.targets[5] = t.subHarmonic * clamp(boostN, 0, 1) * level;
       sv.f = f;
       // noise band around the pitch; normalise so its loudness matches a sine of the same gain
       const bw = Math.max(20, f * DSP.whineAirBw);
@@ -693,8 +720,15 @@ export class TurboDSP {
     // wastegate hiss
     const wgT = clamp((s.boost - p.turbo.wastegatePoint * p.turbo.maxBoost) / Math.max(0.01, 0.05 * p.turbo.maxBoost), 0, 1) * 0.12 * p.mix.wastegate * gate;
 
-    // flutter band
-    this.flutBp.set(lerp(p.lift.flutter.bandLow, p.lift.flutter.bandHigh, 0.2 + 0.8 * this.flutBoostN * (this.flutTotal > 0 ? this.flutLeft / this.flutTotal : 0)) * this.flutCenter, 0.8, sr);
+    // flutter: wide air band whose centre sinks as the train dies, plus the surge tone
+    const fl = p.lift.flutter;
+    const flProg = this.flutDur > 0 ? clamp(this.flutT / this.flutDur, 0, 1) : 1;
+    this.flutBp.set(Math.sqrt(fl.bandLow * fl.bandHigh) * (0.75 + 0.5 * this.flutBoostN * (1 - flProg)), 0.6, sr);
+    this.flutTone.set(fl.toneHz * this.flutToneR, 1 / DSP.flutToneBw, sr);
+    // compressor air bed under the whistle
+    const airT = DSP.airNorm * t.air * p.mix.whine * Math.pow(clamp(mainShaft, 0, 1.1), 1.5) * (0.5 + 0.5 * pedal) * gate * this.duck;
+    this.air1.set(DSP.airHpHz, 0.7, sr);
+    this.air2.set(lerp(DSP.airLpMinHz, DSP.airLpMaxHz, clamp(mainShaft, 0, 1)), 0.6, sr);
 
     // BOV voices: sweep high-pass per chunk
     for (const v of this.bov) {
@@ -733,6 +767,7 @@ export class TurboDSP {
     const scInc = (scT - this.scGain) * invM;
     const gwInc = (gwT - this.gwGain) * invM;
     const wgInc = (wgT - this.wgGain) * invM;
+    const airInc = (airT - this.airGain) * invM;
     const sv0 = this.stages[0]!;
     const sv1 = this.stages[1]!;
     const f0 = sv0.f;
@@ -747,30 +782,34 @@ export class TurboDSP {
     const glueA = Math.exp(-1 / (DSP.glueAttackS * sr));
     const glueR = Math.exp(-1 / (DSP.glueReleaseS * sr));
 
-    // flutter pulse step (per chunk resolution is plenty for 40-120 ms pulses)
+    // flutter pulse scheduler: steady-ish rate with jitter, uneven pulses, train fades ~15 dB then tails out
     if (this.flutActive) {
+      this.flutT += dt;
       this.flutTimer -= dt;
-      if (this.flutTimer <= 0) {
-        if (this.flutLeft <= 0) {
-          this.flutActive = false;
-        } else {
-          const fl = p.lift.flutter;
-          const prog = 1 - this.flutLeft / this.flutTotal;
-          const hz = fl.hzStart * Math.pow(fl.hzEnd / fl.hzStart, prog);
-          // irregular, like a real stalling compressor: jittered spacing, uneven pulse size and length
-          this.flutTimer = (1 / hz) * (0.7 + 0.6 * this.noiseRng.next());
-          this.flutEnv = 1;
-          const weak = this.noiseRng.next() < 0.18 ? 0.45 : 1;
-          this.flutAmp = this.flutStrength * Math.pow(this.flutLeft / this.flutTotal, 0.6) * (0.55 + 0.6 * this.noiseRng.next()) * weak;
-          this.flutDecayC = Math.exp(-1 / (sr * (0.04 + 0.04 * this.noiseRng.next())));
-          this.flutCenter = 0.75 + 0.5 * this.noiseRng.next();
-          this.pitchDip = 1;
-          this.flutLeft--;
-        }
+      if (this.flutT >= this.flutDur + DSP.flutTailS) {
+        this.flutActive = false;
+      } else if (this.flutTimer <= 0 && this.flutT < this.flutDur) {
+        const hz = lerp(fl.hzStart, fl.hzEnd, flProg);
+        this.flutTimer = (1 / hz) * (1 - DSP.flutJitter / 2 + DSP.flutJitter * this.noiseRng.next());
+        this.flutAgeB = this.flutAgeA;
+        this.flutAmpB = this.flutAmpA;
+        this.flutAgeA = 0;
+        const weak = this.noiseRng.next() < 0.15 ? 0.5 : 1;
+        this.flutAmpA = (0.7 + 0.45 * this.noiseRng.next()) * weak;
+        this.flutToneR = 0.97 + 0.06 * this.noiseRng.next();
+        this.pitchDip = 0.4 * weak;
       }
     }
+    const trainT = this.flutActive
+      ? Math.pow(10, (-DSP.flutDropDb * clamp(this.flutT / Math.max(0.05, this.flutDur), 0, 1)) / 20) *
+        clamp(1 - (this.flutT - this.flutDur) / DSP.flutTailS, 0, 1) * this.flutStrength
+      : 0;
+    const trainInc = (trainT - this.flutTrain) * invM;
     const dipDecay = Math.exp(-1 / (sr * 0.07));
-    this.flutLo.set(160, 0.8, sr);
+    this.flutLo.set(DSP.flutLowHz, 0.8, sr);
+    this.flutHi.set(DSP.flutHiHz, 0.7, sr);
+    const pkInv = 1 / DSP.flutPeakS;
+    const ageStep = 1 / sr;
     const pinkMask = this.pink.length - 1;
 
     // ---- sample loop ----
@@ -814,7 +853,7 @@ export class TurboDSP {
       }
       // soft saturation on the whine bus: harmonics that move with level
       whine = Math.tanh(whine * satA) / satA;
-      whine *= 1 - 0.5 * this.flutEnv * (this.flutActive ? 1 : 0.4);
+      whine *= 1 - DSP.flutChop * this.flutPulse;
 
       // whoosh: pink -> tilt -> bandpass -> AM at firing frequency
       this.whooshLp += (pn - this.whooshLp) * lpCoef;
@@ -859,19 +898,29 @@ export class TurboDSP {
         this.wgGain += wgInc;
       }
 
-      // flutter bursts
+      // flutter: a continuous bed of air + surge tone, chopped by rounded pulses (alpha shape)
       let flut = 0;
-      if (this.flutEnv > 1e-4) {
+      if (this.flutTrain > 1e-5 || trainT > 0) {
+        const xa = this.flutAgeA * pkInv;
+        const xb = this.flutAgeB * pkInv;
+        const pa = xa < 12 ? xa * Math.exp(1 - xa) : 0;
+        const pb = xb < 12 ? xb * Math.exp(1 - xb) : 0;
+        this.flutPulse = Math.min(1.2, this.flutAmpA * pa + this.flutAmpB * pb);
+        this.flutAgeA += ageStep;
+        this.flutAgeB += ageStep;
+        const mod = DSP.flutFloor + (1 - DSP.flutFloor) * this.flutPulse;
         this.flutBp.tick(wn);
         this.flutLo.tick(wn);
-        const att = Math.min(1, (1 - this.flutEnv) * 9 + 0.03);
-        const e = this.flutEnv * att;
-        // chuff of air (mid band + low thump) plus the stalling wheel tone dropping in pitch
-        this.flutPhase += (f0 * (1 - 0.3 * (1 - this.flutEnv))) / sr;
-        if (this.flutPhase >= 1) this.flutPhase -= 1;
-        const tone = sinT(this.flutPhase) + 0.3 * sinT(this.flutPhase * 2);
-        flut = (this.flutBp.bp * 0.9 + this.flutLo.lp * 2.0 + tone * 0.04) * e * this.flutAmp;
-        this.flutEnv *= this.flutDecayC;
+        this.flutHi.tick(wn);
+        this.flutTone.tick(wn);
+        this.flutTonePh += (fl.toneHz * this.flutToneR) / sr;
+        if (this.flutTonePh >= 1) this.flutTonePh -= 1;
+        const tone = (sinT(this.flutTonePh) * 0.5 + this.flutTone.bp * 2.5) * fl.tone;
+        const airy = this.flutBp.bp * 1.1 + this.flutHi.hp * 0.3 * (0.4 + this.flutBoostN) + this.flutLo.bp * 0.9;
+        flut = (airy * gr + tone) * mod * this.flutTrain;
+        this.flutTrain += trainInc;
+      } else {
+        this.flutPulse = 0;
       }
       this.pitchDip *= dipDecay;
 
@@ -879,7 +928,15 @@ export class TurboDSP {
       const roar = this.roarLp.lp * 2.2 * this.roarGain * am;
       this.roarGain += roarInc;
       // modal resonator bank in parallel with the dry signal
-      const body = whine + whoosh + found + sc + roar;
+      // compressor air bed (crackly via the turbulence grain)
+      let airS = 0;
+      if (this.airGain > 1e-6 || airT > 0) {
+        this.air1.tick(wn);
+        this.air2.tick(this.air1.hp);
+        airS = this.air2.lp * this.airGain * gr;
+        this.airGain += airInc;
+      }
+      const body = whine + whoosh + found + sc + roar + airS;
       let resSum = 0;
       for (let k = 0; k < 4; k++) {
         const r = this.res[k]!;
@@ -898,7 +955,7 @@ export class TurboDSP {
       bus += this.refLp;
       // interior low-pass
       this.interior.tick(bus);
-      bus = this.interior.lp;
+      bus = this.interior.lp + (this.bright() ? 0 : DSP.cabinAirPass) * (bus - this.interior.lp);
       if (this.cabin) {
         // cabin boom: low-frequency pressure inside the shell
         this.boom.tick(bus);
@@ -992,7 +1049,9 @@ export class TurboDSP {
     this.scGain = scT;
     this.gwGain = gwT;
     this.wgGain = wgT;
+    this.airGain = airT;
     this.roarGain = roarT;
+    this.flutTrain = trainT;
 
     // interior LP follows the profile/headphone setting smoothly (set() is cheap and stateless wrt memory)
     this.applyView();
