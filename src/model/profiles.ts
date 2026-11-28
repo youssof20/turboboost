@@ -127,7 +127,7 @@ export const BASE_PROFILE: Profile = {
   whoosh: { tilt: 0.45, q: 0.9, amDepth: 0.15, centerMin: 450, centerMax: 2400 },
   body: {
     resonators: [
-      [230, 6],
+      [200, 2.5],
       [520, 8],
       [1150, 10],
       [2300, 8],

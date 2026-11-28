@@ -26,18 +26,18 @@ export const DSP = {
   bayLowPassHz: 9000,
   cabinShotHz: 2600,
   cabinBoomHz: 170,
-  cabinBoom: 0.35,
+  cabinBoom: 0.22,
   roarNorm: 0.3,
   sportScale: 0.5,
   speedDuckMaxKmh: 120,
   whineNorm: 0.32,
-  whooshNorm: 0.62,
-  foundationNorm: 0.35,
+  whooshNorm: 0.85,
+  foundationNorm: 0.22,
   twinBoost: 1.5,
   /** real compressor whistle is aerodynamic tonal noise, not a pure sine: share of the whine that is a narrow noise band */
-  whineAir: 0.45,
+  whineAir: 0.6,
   /** bandwidth of that noise band as a fraction of pitch (Q = 1 / this) */
-  whineAirBw: 0.035,
+  whineAirBw: 0.06,
   /** random phase drift of the tone, radians-ish; kills the "synth beep" */
   whinePhaseNoise: 0.18,
   whinePhaseNoiseHz: 35,
@@ -46,7 +46,23 @@ export const DSP = {
   subScale: 0.35,
   /** foundation is now intake rumble (filtered noise at firing rate), not a saw */
   rumbleHzMin: 70,
-  rumbleHzMax: 240,
+  rumbleHzMax: 170,
+  /** shaft-order sidebands: the blade passing frequency is modulated once per wheel turn (blade count ~6-11) */
+  shaftOrderDiv: 7,
+  shaftOrderDepth: 0.22,
+  /** turbulence: log-normal amplitude grains on air noise, 3-8 ms. Real airflow is crackly, not Gaussian */
+  grainHz: 180,
+  grainDepth: 1.6,
+  /** shared space: a few early reflections (ms) all layers sit in; darkened */
+  reflectMs: [4.1, 7.3, 11.9, 17.6],
+  reflectGain: [0.32, 0.24, 0.18, 0.12],
+  reflectLpHz: 3500,
+  /** finish: high-pass, then glue compressor (2:1, 15 ms attack, 120 ms release) */
+  finishHpHz: 32,
+  glueThreshold: 0.25,
+  glueRatio: 2,
+  glueAttackS: 0.015,
+  glueReleaseS: 0.12,
   maxVoices: 14,
   stateHz: 30,
 };
@@ -313,6 +329,16 @@ export class TurboDSP {
   private limEnv = 0;
   private limGain = 1;
   private incs = new Float64Array(12);
+  private grain = 0;
+  private shaftPhase = 0;
+  private refBuf: Float32Array;
+  private refPos = 0;
+  private refLp = 0;
+  private hpL = new Svf();
+  private hpR = new Svf();
+  private hpL2 = new Svf();
+  private hpR2 = new Svf();
+  private glueEnv = 0;
 
   constructor(sampleRate: number, profile: Profile, seed = 12345) {
     this.sr = sampleRate;
@@ -322,6 +348,11 @@ export class TurboDSP {
     this.pink = buildPink(new Rng(seed ^ 0x1234567), 1 << 17);
     for (let i = 0; i < DSP.maxVoices; i++) this.shots.push({ buf: null, pos: 0, rate: 1, gain: 0, l: 0, r: 0 });
     this.delayBuf = new Float32Array(Math.ceil(sampleRate * 0.02) + 4);
+    this.refBuf = new Float32Array(Math.ceil(sampleRate * 0.025) + 4);
+    this.hpL.set(DSP.finishHpHz, 0.7, sampleRate);
+    this.hpR.set(DSP.finishHpHz, 0.7, sampleRate);
+    this.hpL2.set(DSP.finishHpHz, 0.7, sampleRate);
+    this.hpR2.set(DSP.finishHpHz, 0.7, sampleRate);
     this.setProfile(profile);
   }
 
@@ -647,7 +678,7 @@ export class TurboDSP {
     this.roarLp.set(300 + 1100 * clamp(s.shaft, 0, 1), 0.6, sr);
     // foundation (quiet saw at fundamental / 4)
     const foundT = DSP.foundationNorm * p.mix.foundation * Math.pow(Math.max(0, s.shaft), 1.5) * (0.4 + 0.6 * pedal) * gate * this.duck;
-    this.foundLp.set(lerp(DSP.rumbleHzMin, DSP.rumbleHzMax, clamp(mainShaft, 0, 1)), 1.1, sr);
+    this.foundLp.set(lerp(DSP.rumbleHzMin, DSP.rumbleHzMax, clamp(mainShaft, 0, 1)), 0.7, sr);
 
     // supercharger
     const scF = (this.rpmS * p.supercharger.pulleyRatio * p.supercharger.lobes) / 60;
@@ -709,6 +740,12 @@ export class TurboDSP {
     const fmR = 1; // harmonic vibrato only: an inharmonic ratio sounds metallic
     const pjCoef = 1 - Math.exp((-TWO_PI * DSP.whinePhaseNoiseHz) / sr);
     const air = DSP.whineAir;
+    const grainCoef = 1 - Math.exp((-TWO_PI * DSP.grainHz) / sr);
+    const shaftHz = f0 / DSP.shaftOrderDiv;
+    const refTaps = DSP.reflectMs.map((ms) => Math.round((ms / 1000) * sr));
+    const refLpCoef = 1 - Math.exp((-TWO_PI * DSP.reflectLpHz) / sr);
+    const glueA = Math.exp(-1 / (DSP.glueAttackS * sr));
+    const glueR = Math.exp(-1 / (DSP.glueReleaseS * sr));
 
     // flutter pulse step (per chunk resolution is plenty for 40-120 ms pulses)
     if (this.flutActive) {
@@ -742,6 +779,12 @@ export class TurboDSP {
       const pn = this.pink[this.pinkPos]!;
       this.pinkPos = (this.pinkPos + 1) & pinkMask;
       const wn = this.noiseRng.bi();
+      // turbulence grain: smoothed noise -> exp gives a crackly, intermittent amplitude (mean ~1)
+      this.grain += (this.noiseRng.bi() - this.grain) * grainCoef;
+      const gr = Math.exp(DSP.grainDepth * this.grain * 2.2) * 0.8;
+      this.shaftPhase += shaftHz / sr;
+      if (this.shaftPhase >= 1) this.shaftPhase -= 1;
+      const shaftAm = 1 + DSP.shaftOrderDepth * sinT(this.shaftPhase);
 
       // whine stages
       let whine = 0;
@@ -766,7 +809,7 @@ export class TurboDSP {
         if (g[4]! > 1e-5) x += g[4]! * sinT(ph * 5);
         if (g[5]! > 1e-5) x += g[5]! * sinT(sv.subPhase);
         sv.nb.tick(wn);
-        whine += x * (1 - air) + sv.nb.bp * sv.nbNorm * g[0]! * air;
+        whine += (x * (1 - air) + sv.nb.bp * sv.nbNorm * g[0]! * air * gr) * shaftAm;
         for (let k = 0; k < 6; k++) g[k]! += incs[si * 6 + k]!;
       }
       // soft saturation on the whine bus: harmonics that move with level
@@ -781,7 +824,7 @@ export class TurboDSP {
       this.firePhase += fireHz / sr;
       if (this.firePhase >= 1) this.firePhase -= 1;
       const am = 1 - p.whoosh.amDepth + p.whoosh.amDepth * (0.5 + 0.5 * sinT(this.firePhase));
-      const whoosh = this.whooshBp.bp * 2.2 * this.whooshGain * am;
+      const whoosh = this.whooshBp.bp * 2.2 * this.whooshGain * am * gr;
       this.whooshGain += whooshInc;
 
       // foundation: intake rumble, low band of pink noise pulsed by the firing frequency
@@ -812,7 +855,7 @@ export class TurboDSP {
       let wg = 0;
       if (this.wgGain > 1e-5 || wgT > 0) {
         this.wgHp.tick(wn);
-        wg = this.wgHp.hp * this.wgGain;
+        wg = this.wgHp.hp * this.wgGain * gr;
         this.wgGain += wgInc;
       }
 
@@ -844,6 +887,15 @@ export class TurboDSP {
         resSum += r.bp;
       }
       let bus = body + resMix * resSum * 0.5 + gw + wg + flut;
+      // shared space: early reflections, darkened, so every layer sits in one room
+      const rb = this.refBuf;
+      const rl = rb.length;
+      let refl = 0;
+      for (let k = 0; k < refTaps.length; k++) refl += rb[(this.refPos - refTaps[k]! + rl) % rl]! * DSP.reflectGain[k]!;
+      rb[this.refPos] = bus;
+      this.refPos = (this.refPos + 1) % rl;
+      this.refLp += (refl - this.refLp) * refLpCoef;
+      bus += this.refLp;
       // interior low-pass
       this.interior.tick(bus);
       bus = this.interior.lp;
@@ -899,6 +951,20 @@ export class TurboDSP {
       l += this.shotL.lp;
       r += this.shotR.lp;
 
+      // finish: 4th-order high-pass, then gentle glue compression on the sum
+      this.hpL.tick(l);
+      this.hpR.tick(r);
+      this.hpL2.tick(this.hpL.hp);
+      this.hpR2.tick(this.hpR.hp);
+      l = this.hpL2.hp;
+      r = this.hpR2.hp;
+      const lvl = Math.max(Math.abs(l), Math.abs(r));
+      this.glueEnv = lvl > this.glueEnv ? glueA * this.glueEnv + (1 - glueA) * lvl : glueR * this.glueEnv + (1 - glueR) * lvl;
+      if (this.glueEnv > DSP.glueThreshold) {
+        const gg = Math.pow(DSP.glueThreshold / this.glueEnv, 1 - 1 / DSP.glueRatio);
+        l *= gg;
+        r *= gg;
+      }
       // master + soft limiter (envelope-driven gain, then a tanh clip as the final guarantee)
       l *= master;
       r *= master;

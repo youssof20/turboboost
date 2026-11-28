@@ -15,6 +15,7 @@
     "icons": "node scripts/gen-icons.mjs",
     "render": "node scripts/render.ts",
     "spectrum": "node scripts/spectrum.ts",
+    "realness": "node scripts/realness.ts",
     "deploy": "git push origin main",
     "check:worklet": "node scripts/check-worklet.mjs",
     "ci": "npm run typecheck && npm test && npm run build && npm run check:worklet"

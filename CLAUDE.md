@@ -9,7 +9,7 @@ Deployed to GitHub Pages. No backend. One user: me.
   a sandbox with only worklet globals. Run it after `npm run build`.
 - Every audio parameter is smoothed inside the worklet. No direct gain/frequency sets.
 - `src/model/turbo.ts` is pure and unit-tested against `logs/*.csv`.
-- After ANY change to model or DSP: run `npm run render` and `npm run spectrum`; compare with `out/baseline.json`
+- After ANY change to model or DSP: run `npm run render`, `npm run spectrum` and `npm run realness` (synth tells, after earshot); compare with `out/baseline.json`
   before claiming done (see `.claude/skills/turbo-sound-review`).
 - UI: no taglines, no hero, one accent color (means boost), tabular numerals, 56 px touch targets, drive-screen text >= 20 px.
   Settings/Lab only at 0 km/h (or demo/replay).
